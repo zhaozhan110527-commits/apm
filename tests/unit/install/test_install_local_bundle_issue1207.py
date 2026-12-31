@@ -1042,3 +1042,71 @@ class TestPluginRootBundleMcpRefusal:
         assert f'- path: "{declared}"' in output, output
         assert DependencyReference.is_local_path(declared), declared
         assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("bundle_arg", "flat", "expected"),
+        [
+            (
+                r".\my-plugin-1.0.0.zip",
+                False,
+                r"extract the bundle in this folder with 'tar -xf .\my-plugin-1.0.0.zip', then ",
+            ),
+            (
+                r".\my-plugin-1.0.0.tar.gz",
+                False,
+                r"extract the bundle in this folder with 'tar -xf .\my-plugin-1.0.0.tar.gz', then ",
+            ),
+            (
+                r".\flat-plugin.zip",
+                True,
+                "create the bundle folder with 'mkdir flat-plugin', then "
+                r"extract the bundle in this folder with "
+                r"'tar -xf .\flat-plugin.zip -C flat-plugin', then ",
+            ),
+            (
+                r".\my plugin.zip",
+                False,
+                "extract the bundle in this folder with 'tar -xf \".\\my plugin.zip\"', then ",
+            ),
+        ],
+    )
+    def test_windows_extract_steps_use_only_the_bundled_tar(
+        self, bundle_arg: str, flat: bool, expected: str
+    ) -> None:
+        """Windows has no python3 or chmod and cmd keeps single quotes
+        literal (#8055 review): the printed steps there are the bundled
+        tar alone, double-quoted only where a shell would split the path,
+        with a separate mkdir step for a flat archive."""
+        from apm_cli.install.local_bundle_plugin_root_mcp import _extract_steps
+
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server.cmd")
+        steps = _extract_steps(bundle_arg, "flat-plugin", flat=flat, blocked=[dep], windows=True)
+        assert steps == expected, steps
+        assert "python3" not in steps and "chmod" not in steps, steps
+
+    @pytest.mark.parametrize(
+        ("bundle_arg", "declared"),
+        [
+            (r"sub\my-plugin", "./sub/my-plugin"),
+            (r".\my-plugin", "./my-plugin"),
+            (r"..\my-plugin", "../my-plugin"),
+            ("my-plugin", "./my-plugin"),
+        ],
+    )
+    def test_windows_folder_declares_with_forward_slashes(
+        self, bundle_arg: str, declared: str
+    ) -> None:
+        """apm.yml is committed and shared: a backslash declaration
+        resolves only on Windows, so it prints with / (#8055 review)."""
+        from apm_cli.install.local_bundle_plugin_root_mcp import _declared_folder
+        from apm_cli.models.dependency.reference import DependencyReference
+
+        assert _declared_folder(bundle_arg, windows=True) == declared
+        assert DependencyReference.is_local_path(declared), declared
+
+    def test_posix_folder_keeps_a_literal_backslash(self) -> None:
+        """On POSIX a backslash can be part of a folder name; the printed
+        declaration names that folder exactly, never a rewritten one."""
+        from apm_cli.install.local_bundle_plugin_root_mcp import _declared_folder
+
+        assert _declared_folder(r"sub\my-plugin", windows=False) == r"./sub\my-plugin"

@@ -10,6 +10,7 @@ servers no MCP-capable target receives, do not refuse.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 from pathlib import Path
@@ -17,6 +18,7 @@ from typing import Any
 
 from ..core.remediation import PACKED_BUNDLE_PLUGIN_ROOT_MCP, delimiter
 from ..deps.plugin_root_render import PLUGIN_ROOT_PLACEHOLDER, contains_plugin_root
+from ..utils.credential_rendering import shell_words
 from ..utils.diagnostics import printable_ascii_text
 from .errors import DirectDependencyError
 from .local_bundle_paths import bundle_mcp_runtimes, mcp_writes_admitted
@@ -78,16 +80,21 @@ def refuse_plugin_root_bundle_mcp(
     )
 
 
-def _declared_folder(bundle_arg: str) -> str:
+def _declared_folder(bundle_arg: str, *, windows: bool | None = None) -> str:
     """The folder as a local-path declaration, ``./``-prefixed when needed.
 
     A value ``DependencyReference.is_local_path`` does not recognise -- a
     bare name, ``my-plugin/``, ``sub/my-plugin`` -- reads in the printed
     ``- path:`` as a package name, not the folder beside apm.yml the steps
-    just named.
+    just named. On Windows the separators print as ``/``: apm.yml is
+    committed and shared, and a backslash path resolves only on Windows,
+    while ``/`` resolves on both. On POSIX a backslash can be part of a
+    folder name, so it is left exactly as given.
     """
     from ..models.dependency.reference import DependencyReference
 
+    if os.name == "nt" if windows is None else windows:
+        bundle_arg = bundle_arg.replace("\\", "/")
     if bundle_arg and not DependencyReference.is_local_path(bundle_arg):
         return f"./{bundle_arg}"
     return bundle_arg
@@ -173,8 +180,29 @@ def _archive_stem(bundle_arg: str, bundle_info: Any) -> str:
     return name
 
 
-def _extract_steps(bundle_arg: str, root_name: str, *, flat: bool, blocked: Any) -> str:
-    """The printed extraction steps, restoring executable bits a ZIP drops."""
+def _extract_steps(
+    bundle_arg: str, root_name: str, *, flat: bool, blocked: Any, windows: bool | None = None
+) -> str:
+    """The printed extraction steps, restoring executable bits a ZIP drops.
+
+    Windows has no ``python3`` or ``chmod`` and cmd keeps single quotes
+    literal, so there the steps use only the bundled ``tar`` -- it reads
+    ZIP and tar.gz alike and Windows needs no executable bit -- with
+    ``shell_words`` quoting for cmd and PowerShell. A flat archive still
+    needs its declared folder created first, as its own step: ``&&``
+    chains do not run in Windows PowerShell 5.1.
+    """
+    if os.name == "nt" if windows is None else windows:
+        shown_arg = shell_words([bundle_arg], windows=True)
+        steps = ""
+        extract = f"tar -xf {shown_arg}"
+        if flat:
+            mkdir = f"mkdir {shell_words([root_name], windows=True)}"
+            quote = delimiter(mkdir)
+            steps += f"create the bundle folder with {quote}{mkdir}{quote}, then "
+            extract += f" -C {shell_words([root_name], windows=True)}"
+        quote = delimiter(extract)
+        return steps + f"extract the bundle in this folder with {quote}{extract}{quote}, then "
     shown_arg = shlex.quote(printable_ascii_text(bundle_arg))
     shown_root = shlex.quote(printable_ascii_text(root_name))
     if bundle_arg.lower().endswith(".zip"):
